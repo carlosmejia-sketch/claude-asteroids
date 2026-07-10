@@ -137,6 +137,7 @@ class Ship {
     this.invincible    = 3;
     this.shootCooldown = 0;
     this.tripleTimer   = 0;
+    this.shieldTimer   = 0;
     this.dead          = false;
   }
 
@@ -145,6 +146,7 @@ class Ship {
     if (this.invincible    > 0) this.invincible    -= dt;
     if (this.shootCooldown > 0) this.shootCooldown -= dt;
     if (this.tripleTimer   > 0) this.tripleTimer   -= dt;
+    if (this.shieldTimer   > 0) this.shieldTimer   -= dt;
 
     const ROT   = 3.5;   // rad/s
     const THRUST = 260;  // px/s²
@@ -183,6 +185,25 @@ class Ship {
 
   draw() {
     if (this.dead) return;
+
+    // Anillo de escudo (parpadea en los últimos 2 s)
+    if (this.shieldTimer > 0) {
+      const blink = this.shieldTimer < 2 && Math.floor(this.shieldTimer * 6) % 2 === 0;
+      if (!blink) {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.strokeStyle = 'rgba(80,255,120,0.75)';
+        ctx.shadowColor = '#50ff78';
+        ctx.shadowBlur  = 10;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, 22, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+        ctx.restore();
+      }
+    }
+
     // Parpadeo durante invencibilidad de reaparición
     if (this.invincible > 0 && Math.floor(this.invincible * 8) % 2 === 0) return;
 
@@ -248,14 +269,22 @@ class Particle {
   }
 }
 
-// ── Power-Up: Disparo Triple ────────────────────────────────────────────────
+// ── Power-Ups ─────────────────────────────────────────────────────────────────
+// Config por tipo: forma (lados), color, etiqueta, ttl del pickup y duración del efecto.
+const PU_CONFIG = {
+  triple: { sides: 3, color: '#ffe600', label: 'T', pickupTtl: 10, duration: 10 },
+  shield: { sides: 6, color: '#50ff78', label: 'S', pickupTtl:  5, duration:  5 },
+};
+
 class PowerUp {
-  constructor(x, y) {
+  constructor(x, y, type) {
     this.x    = x;
     this.y    = y;
+    this.type = type;
+    this.cfg  = PU_CONFIG[type];
     this.radius = 12;
-    this.ttl  = 10;
-    this.life = 10;
+    this.ttl  = this.cfg.pickupTtl;
+    this.life = this.cfg.pickupTtl;
     this.rot  = rand(0, Math.PI * 2);
     this.rotSpeed = rand(0.6, 1.4) * (Math.random() < 0.5 ? 1 : -1);
     const angle = rand(0, Math.PI * 2);
@@ -277,19 +306,20 @@ class PowerUp {
     // Parpadea cuando está por expirar
     if (this.ttl < 3 && Math.floor(this.ttl * 6) % 2 === 0) return;
 
+    const sides = this.cfg.sides;
     ctx.save();
     ctx.translate(this.x, this.y);
     ctx.rotate(this.rot);
-    ctx.strokeStyle = '#ffe600';
+    ctx.strokeStyle = this.cfg.color;
     ctx.lineWidth   = 2.5;
     ctx.lineJoin    = 'round';
-    ctx.shadowColor = '#ffe600';
+    ctx.shadowColor = this.cfg.color;
     ctx.shadowBlur  = 8;
 
-    // Triángulo (3 lados = "triple")
+    // Polígono (3 lados = "triple", 6 = "escudo")
     ctx.beginPath();
-    for (let i = 0; i < 3; i++) {
-      const a = (i / 3) * Math.PI * 2 - Math.PI / 2;
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * Math.PI * 2 - Math.PI / 2;
       const x = Math.cos(a) * this.radius;
       const y = Math.sin(a) * this.radius;
       i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
@@ -298,11 +328,11 @@ class PowerUp {
     ctx.stroke();
 
     ctx.shadowBlur  = 0;
-    ctx.fillStyle    = '#ffe600';
+    ctx.fillStyle    = this.cfg.color;
     ctx.font         = 'bold 9px monospace';
     ctx.textAlign    = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('T', 0, 0);
+    ctx.fillText(this.cfg.label, 0, 0);
 
     ctx.restore();
   }
@@ -310,7 +340,7 @@ class PowerUp {
 
 // ── Estado del juego ──────────────────────────────────────────────────────────
 let ship, bullets, asteroids, particles, powerups;
-let score, lives, level, powerupSpawned;
+let score, lives, level, powerupSpawned, asteroidsDestroyed;
 let state;      // 'playing' | 'dead' | 'gameover'
 let deadTimer;
 
@@ -336,7 +366,8 @@ function initGame() {
   lives  = 3;
   level  = 1;
   state  = 'playing';
-  powerupSpawned = false;   // el power-up solo aparece una vez por juego
+  powerupSpawned = false;   // el disparo triple solo aparece una vez por juego
+  asteroidsDestroyed = 0;   // contador para soltar escudo cada 4 asteroides
   spawnAsteroids(4);
 }
 
@@ -410,10 +441,15 @@ function update(dt) {
         score += POINTS[a.size];
         explode(a.x, a.y, a.size * 5);
         newAsteroids.push(...a.split());
-        // Suelta el power-up de disparo triple: 35% de probabilidad, solo una vez por juego
+        // Suelta el disparo triple: 35% de probabilidad, solo una vez por juego
         if (!powerupSpawned && Math.random() < 0.35) {
-          powerups.push(new PowerUp(a.x, a.y));
+          powerups.push(new PowerUp(a.x, a.y, 'triple'));
           powerupSpawned = true;
+        }
+        // Suelta el escudo temporal cada 4 asteroides destruidos
+        asteroidsDestroyed++;
+        if (asteroidsDestroyed % 4 === 0) {
+          powerups.push(new PowerUp(a.x, a.y, 'shield'));
         }
       }
     }
@@ -424,7 +460,8 @@ function update(dt) {
   // Nave vs power-up
   for (const p of powerups) {
     if (dist(ship, p) < ship.radius + p.radius) {
-      ship.tripleTimer = 10;
+      if (p.type === 'triple') ship.tripleTimer = PU_CONFIG.triple.duration;
+      if (p.type === 'shield') ship.shieldTimer = PU_CONFIG.shield.duration;
       p.dead = true;
     }
   }
@@ -434,10 +471,19 @@ function update(dt) {
   if (ship.invincible <= 0) {
     for (const a of asteroids) {
       if (dist(ship, a) < ship.radius + a.radius * 0.82) {
-        killShip();
+        if (ship.shieldTimer > 0) {
+          // El escudo absorbe un impacto: neutraliza el asteroide y se desactiva
+          ship.shieldTimer = 0;
+          ship.invincible  = 1.5;   // breve gracia para no morir con los fragmentos
+          a.dead = true;
+          explode(a.x, a.y, a.size * 5);
+        } else {
+          killShip();
+        }
         break;
       }
     }
+    asteroids = asteroids.filter(a => !a.dead);
   }
 
   // Nivel completado
@@ -475,17 +521,20 @@ function drawHUD() {
   for (let i = 0; i < lives; i++)
     drawLifeIcon(W - 16 - i * 22, 18);
 
-  // Disparo triple activo (abajo-izquierda, parpadea en los últimos 2 s)
-  if (ship.tripleTimer > 0) {
-    const t = Math.ceil(ship.tripleTimer);
-    const blink = ship.tripleTimer < 2 && Math.floor(ship.tripleTimer * 6) % 2 === 0;
-    if (!blink) {
-      ctx.textAlign = 'left';
-      ctx.font      = '13px monospace';
-      ctx.fillStyle = '#fff';
-      ctx.fillText(`[T] ${t}s`, 14, H - 14);
-    }
-  }
+  // Power-ups activos (abajo-izquierda, parpadean en los últimos 2 s)
+  const active = [
+    { timer: ship.shieldTimer, label: 'S' },
+    { timer: ship.tripleTimer, label: 'T' },
+  ].filter(p => p.timer > 0);
+
+  active.forEach((p, i) => {
+    const blink = p.timer < 2 && Math.floor(p.timer * 6) % 2 === 0;
+    if (blink) return;
+    ctx.textAlign = 'left';
+    ctx.font      = '13px monospace';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(`[${p.label}] ${Math.ceil(p.timer)}s`, 14, H - 14 - i * 18);
+  });
 }
 
 function drawOverlay(title, sub) {
